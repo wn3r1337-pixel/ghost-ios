@@ -1,0 +1,40 @@
+name: Собрать приложение
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md", "LICENSE"]
+  workflow_dispatch:
+concurrency:            # новая заливка отменяет прежнюю сборку
+  group: build
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    env:
+      TG_API_ID: ${{ secrets.TG_API_ID }}
+      TG_API_HASH: ${{ secrets.TG_API_HASH }}
+    steps:
+      - name: Проверить api_id и api_hash
+        run: '[ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ] || { echo "::error::Добавь секреты TG_API_ID и TG_API_HASH"; exit 1; }'
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with:
+          path: /Users/Shared/bazel-cache
+          key: bazel-${{ github.run_id }}
+          restore-keys: bazel-
+      - name: Сборка
+        run: bash build.sh
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /Users/Shared/bazel-cache
+          key: bazel-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: /Users/Shared/out/Telegram.ipa
+          retention-days: 14
+          compression-level: 0
