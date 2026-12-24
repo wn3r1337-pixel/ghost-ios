@@ -18,10 +18,15 @@ jobs:
       TG_API_HASH: ${{ secrets.TG_API_HASH }}
     steps:
       - name: Проверить api_id и api_hash
+        id: keys
         run: |
-          [ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ] || { echo "::error::Добавь секреты TG_API_ID и TG_API_HASH"; exit 1; }
+          if [ -z "$TG_API_ID$TG_API_HASH" ]; then
+            echo "::warning::Секретов TG_API_ID и TG_API_HASH ещё нет: проверяю, что код собирается, готового приложения не будет"; exit 0
+          fi
+          [ -n "$TG_API_ID" ] && [ -n "$TG_API_HASH" ] || { echo "::error::Нужны оба секрета: TG_API_ID и TG_API_HASH"; exit 1; }
           [[ "$TG_API_ID" =~ ^[0-9]+$ ]] || { echo "::error::TG_API_ID — это только цифры"; exit 1; }
           [[ "$TG_API_HASH" =~ ^[0-9a-f]{32}$ ]] || { echo "::error::TG_API_HASH — это 32 знака, цифры и буквы a-f"; exit 1; }
+          echo "ready=1" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - uses: actions/cache/restore@v4
         with:
@@ -36,6 +41,7 @@ jobs:
           path: /Users/Shared/bazel-cache
           key: bazel-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
+        if: steps.keys.outputs.ready == '1'
         with:
           name: ipa
           path: /Users/Shared/ready/ghost.7z

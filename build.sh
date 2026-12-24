@@ -3,6 +3,7 @@
 set -euo pipefail
 COMMIT=4334a025cfdfcbf10ed5d98d5f07914797e7c19f     # Telegram-iOS 13.5
 HERE="$(cd "$(dirname "$0")" && pwd)"; SRC=/Users/Shared/telegram-ios
+[ -n "${TG_API_ID:-}" ] || export TG_API_ID=1 TG_API_HASH=00000000000000000000000000000000      # пробная сборка без ключей, приложение никуда не выкладывается
 
 sudo rm -rf /Users/runner/Library/Android /Users/runner/.dotnet /Users/runner/.ghcup 2>/dev/null || true      # место на диске
 xcrun simctl delete all 2>/dev/null || true; df -h /
