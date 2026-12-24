@@ -28,7 +28,7 @@ sudo xcode-select -s "/Applications/Xcode_$XCODE.app/Contents/Developer"; xcodeb
 python3 - <<'EOF'
 import json, os
 c = json.load(open("build-system/appstore-configuration.json"))
-c.update(api_id=os.environ["TG_API_ID"].strip(), api_hash=os.environ["TG_API_HASH"].strip(), is_appstore_build="false", enable_icloud=False, enable_siri=False)
+c.update(api_id=os.environ["TG_API_ID"].strip(), api_hash="ghostghostghostghostghostghostgh", enable_icloud=False, enable_siri=False)
 json.dump(c, open("build-system/ghost-configuration.json", "w"))
 EOF
 
@@ -43,4 +43,9 @@ if [ "$CODE" != 0 ]; then      # ошибки компилятора — в св
   grep -E "(error|fatal error):" /Users/Shared/build.log | sort -u | head -9 | cut -c1-600 | sed "s/^/::error::/"
   exit "$CODE"
 fi
-ls -la /Users/Shared/out
+cd /Users/Shared; rm -rf ready; mkdir ready
+python3 "$HERE/finish.py" out/Telegram.ipa ready/ghost.ipa
+Z=$(command -v 7zz || command -v 7z || true)
+if [ -z "$Z" ]; then brew install -q sevenzip; Z=$(command -v 7zz); fi
+"$Z" a -bso0 -mx=0 -mhe=on -p"$TG_API_HASH" ready/ghost.7z ready/ghost.ipa; rm ready/ghost.ipa      # файлы открытого репозитория видят все, поэтому под паролем
+ls -la ready

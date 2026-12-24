@@ -12,7 +12,7 @@
 **Собрать**
 1. На https://my.telegram.org → API development tools получи `api_id` и `api_hash`.
 2. Здесь: Settings → Secrets and variables → Actions → New repository secret. Добавь `TG_API_ID` и `TG_API_HASH`.
-3. Actions → «Собрать приложение» → Run workflow (после заливки кода запускается сама). Когда закончится, внизу страницы появится файл `ipa`.
+3. Actions → «Собрать приложение» → Run workflow (после заливки кода запускается сама). Когда закончится, внизу страницы появится файл `ipa`: внутри архив `ghost.7z`, пароль к нему — твой `api_hash`. Открывается программой [7-Zip](https://www.7-zip.org).
 
 **Поставить на iPhone** через [Sideloadly](https://sideloadly.io) со своим Apple ID. С бесплатным Apple ID подпись живёт 7 дней, потом надо повторить; уведомления, пока приложение закрыто, не приходят.
 
