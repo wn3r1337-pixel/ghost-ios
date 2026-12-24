@@ -1,3 +1,25 @@
+diff --git a/Telegram/NotificationService/Sources/NotificationService.swift b/Telegram/NotificationService/Sources/NotificationService.swift
+index ed33f19..1668302 100644
+--- a/Telegram/NotificationService/Sources/NotificationService.swift
++++ b/Telegram/NotificationService/Sources/NotificationService.swift
+@@ -799,6 +799,7 @@ private final class NotificationServiceHandler {
+ 
+         let rootPath = rootPathForBasePath(appGroupUrl.path)
+ 
++        GhostMode.setUp(rootPath: rootPath)
+         TempBox.initializeShared(basePath: rootPath, processType: "notification", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
+ 
+         let logsPath = rootPath + "/logs/notification-logs"
+@@ -2474,7 +2475,8 @@ private final class NotificationServiceHandler {
+                             Logger.shared.log("NotificationService \(episode)", "Will delete messages \(ids)")
+                             let mediaBox = stateManager.postbox.mediaBox
+                             let _ = (stateManager.postbox.transaction { transaction -> Void in
+-                                _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, deleteMedia: true)
++                                let kept = ghostKeepDeletedMessages(transaction: transaction, ids: ids)
++                                _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids.filter { !kept.contains($0) }, deleteMedia: true)
+                             }
+                             |> deliverOn(strongSelf.queue)).start(completed: {
+                                 UNUserNotificationCenter.current().getDeliveredNotifications(completionHandler: { notifications in
 diff --git a/submodules/SettingsUI/Sources/GhostModeController.swift b/submodules/SettingsUI/Sources/GhostModeController.swift
 new file mode 100644
 index 0000000..3eb4504
@@ -216,10 +238,10 @@ index 6e92795..ef62360 100644
      declareEncodable(OutgoingChatContextResultMessageAttribute.self, f: { OutgoingChatContextResultMessageAttribute(decoder: $0) })
 diff --git a/submodules/TelegramCore/Sources/Ghost/GhostMode.swift b/submodules/TelegramCore/Sources/Ghost/GhostMode.swift
 new file mode 100644
-index 0000000..72071a6
+index 0000000..5f2e4d0
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/Ghost/GhostMode.swift
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,166 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -252,9 +274,20 @@ index 0000000..72071a6
 +}
 +
 +public enum GhostMode {
-+    private static let storageKey = "ghost.settings.v1"
-+    private static let value: Atomic<GhostSettings> = Atomic(value: GhostMode.load())
-+    private static let promise = ValuePromise<GhostSettings>(GhostMode.current, ignoreRepeated: true)
++    private static let path: Atomic<String?> = Atomic(value: nil)
++    private static let value: Atomic<GhostSettings> = Atomic(value: .defaultSettings)
++    private static let promise = ValuePromise<GhostSettings>(.defaultSettings, ignoreRepeated: true)
++
++    /// Called by the app and by each extension before they open an account: they share one file in the app group.
++    public static func setUp(rootPath: String) {
++        let path = rootPath + "/ghost-settings.json"
++        let _ = self.path.swap(path)
++        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), let settings = try? JSONDecoder().decode(GhostSettings.self, from: data) else {
++            return
++        }
++        let _ = self.value.swap(settings)
++        self.promise.set(settings)
++    }
 +
 +    public static var current: GhostSettings {
 +        return self.value.with { $0 }
@@ -266,17 +299,10 @@ index 0000000..72071a6
 +
 +    public static func update(_ f: (GhostSettings) -> GhostSettings) {
 +        let updated = self.value.modify(f)
-+        if let data = try? JSONEncoder().encode(updated) {
-+            UserDefaults.standard.set(data, forKey: self.storageKey)
++        if let path = self.path.with({ $0 }), let data = try? JSONEncoder().encode(updated) {
++            let _ = try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
 +        }
 +        self.promise.set(updated)
-+    }
-+
-+    private static func load() -> GhostSettings {
-+        guard let data = UserDefaults.standard.data(forKey: self.storageKey), let settings = try? JSONDecoder().decode(GhostSettings.self, from: data) else {
-+            return .defaultSettings
-+        }
-+        return settings
 +    }
 +}
 +
@@ -343,7 +369,7 @@ index 0000000..72071a6
 +
 +/// Marks the stored messages among `ids` as deleted instead of removing them, and returns those that stay.
 +/// Messages with a timer go as their sender meant them to; service messages and other namespaces are not kept.
-+func ghostKeepDeletedMessages(transaction: Transaction, ids: [MessageId]) -> Set<MessageId> {
++public func ghostKeepDeletedMessages(transaction: Transaction, ids: [MessageId]) -> Set<MessageId> {
 +    guard GhostMode.current.keepDeleted else {
 +        return Set()
 +    }
@@ -440,7 +466,7 @@ index 737a85f..202f21c 100644
          switch request {
          case nil:
 diff --git a/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift b/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
-index 436b47d..e11ab9b 100644
+index 436b47d..2d2ebab 100644
 --- a/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
 +++ b/submodules/TelegramCore/Sources/State/HistoryViewStateValidation.swift
 @@ -68,6 +68,10 @@ private enum HistoryState {
@@ -454,6 +480,15 @@ index 436b47d..e11ab9b 100644
          switch self {
          case let .channel(_, state):
              if let invalidatedPts = state.invalidatedPts {
+@@ -981,7 +985,7 @@ private func validateBatch(postbox: Postbox, network: Network, transaction: Tran
+                                             if currentMessage.localTags.contains(.OutgoingLiveLocation) {
+                                                 updatedLocalTags.insert(.OutgoingLiveLocation)
+                                             }
+-                                            return .update(message.withUpdatedLocalTags(updatedLocalTags))
++                                            return .update(message.withUpdatedLocalTags(updatedLocalTags).withUpdatedAttributes(message.attributes + ghostAttributes(previous: currentMessage, updatedText: message.text)))
+                                         } else {
+                                             var storeForwardInfo: StoreMessageForwardInfo?
+                                             if let forwardInfo = currentMessage.forwardInfo {
 @@ -1044,7 +1048,7 @@ private func validateBatch(postbox: Postbox, network: Network, transaction: Tran
                                          }
                                          return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: updatedTags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
@@ -463,6 +498,15 @@ index 436b47d..e11ab9b 100644
                                      _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [id])
                                      Logger.shared.log("HistoryValidation", "deleting message \(id) in \(id.peerId)")
                                  }
+@@ -1216,7 +1220,7 @@ private func validateReplyThreadBatch(postbox: Postbox, network: Network, transa
+                                         if currentMessage.localTags.contains(.OutgoingLiveLocation) {
+                                             updatedLocalTags.insert(.OutgoingLiveLocation)
+                                         }
+-                                        return .update(message.withUpdatedLocalTags(updatedLocalTags))
++                                        return .update(message.withUpdatedLocalTags(updatedLocalTags).withUpdatedAttributes(message.attributes + ghostAttributes(previous: currentMessage, updatedText: message.text)))
+                                     } else {
+                                         var storeForwardInfo: StoreMessageForwardInfo?
+                                         if let forwardInfo = currentMessage.forwardInfo {
 @@ -1248,7 +1252,7 @@ private func validateReplyThreadBatch(postbox: Postbox, network: Network, transa
                      }
                  
@@ -472,6 +516,15 @@ index 436b47d..e11ab9b 100644
                              _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [id])
                              Logger.shared.log("HistoryValidation", "deleting thread message \(id) in \(id.peerId)")
                          }
+@@ -1457,7 +1461,7 @@ private func syncCoreHistoryValidationStoreAnswer(transaction: Transaction, stor
+                 if currentMessage.localTags.contains(.OutgoingLiveLocation) {
+                     updatedLocalTags.insert(.OutgoingLiveLocation)
+                 }
+-                return .update(message.withUpdatedLocalTags(updatedLocalTags))
++                return .update(message.withUpdatedLocalTags(updatedLocalTags).withUpdatedAttributes(message.attributes + ghostAttributes(previous: currentMessage, updatedText: message.text)))
+             }
+             var storeForwardInfo: StoreMessageForwardInfo?
+             if let forwardInfo = currentMessage.forwardInfo {
 @@ -1702,7 +1706,7 @@ extension AccountStateManager.Impl {
                      syncCoreHistoryValidationStamp(transaction: transaction, id: id, pts: pts, removingTag: nil)
                  }
@@ -481,11 +534,66 @@ index 436b47d..e11ab9b 100644
                  // The server no longer has it, whatever the view's tag (I-1: untagging it kept a ghost, stamped).
                  _internal_deleteMessages(transaction: transaction, mediaBox: postbox.mediaBox, ids: [id])
                  Logger.shared.log("HistoryValidation", "deleting message \(id) in \(id.peerId)")
+diff --git a/submodules/TelegramCore/Sources/State/Holes.swift b/submodules/TelegramCore/Sources/State/Holes.swift
+index 855eb22..5205475 100644
+--- a/submodules/TelegramCore/Sources/State/Holes.swift
++++ b/submodules/TelegramCore/Sources/State/Holes.swift
+@@ -802,7 +802,7 @@ func historyFillStore(transaction: Transaction, postbox: Postbox, source: FetchM
+         var reopenedIds: [MessageId] = []
+         if let confirmation = confirmation, let reconciliation = reconciliation {
+             applyStoredMessageConfirmation(transaction: transaction, accountPeerId: accountPeerId, mediaBox: postbox.mediaBox, confirmation: confirmation, versions: reconciliation.versions)
+-            reopenedIds = transaction.filterStoredMessageIds(confirmation.missing).filter { closedRange.contains($0.id) }.sorted()
++            reopenedIds = transaction.filterStoredMessageIds(confirmation.missing).filter { closedRange.contains($0.id) && transaction.getMessage($0)?.ghostDeletedAttribute == nil }.sorted()
+         }
+ 
+         // The holes kept below a newer message stored while the fill was in flight: the close skips them.
+@@ -1730,7 +1730,7 @@ func writeFetchedChatListPage(transaction: Transaction, accountPeerId: PeerId, g
+     // account reset, a chat beyond its first page is where a message deleted during the gap waits. A channel's
+     // revalidation covers its own.
+     var lowestAboveTop: [PeerId: MessageId.Id] = [:]
+-    for id in storedCloudMessagesAboveTopMessages(transaction: transaction, fetchedChats: fetchedChats) where id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
++    for id in storedCloudMessagesAboveTopMessages(transaction: transaction, fetchedChats: fetchedChats) where (id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup) && transaction.getMessage(id)?.ghostDeletedAttribute == nil {
+         lowestAboveTop[id.peerId] = min(lowestAboveTop[id.peerId] ?? id.id, id.id)
+     }
+     for (peerId, lowestId) in lowestAboveTop where lowestId < Int32.max - 1 {
 diff --git a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
-index 7256668..fca3119 100644
+index 7256668..34cca0a 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
 +++ b/submodules/TelegramCore/Sources/State/ManagedAccountPresence.swift
-@@ -53,7 +53,7 @@ private final class AccountPresenceManagerImpl {
+@@ -13,6 +13,7 @@ private final class AccountPresenceManagerImpl {
+     let isPerformingUpdate = ValuePromise<Bool>(false, ignoreRepeated: true)
+     
+     private var shouldKeepOnlinePresenceDisposable: Disposable?
++    private var hideOnlineDisposable: Disposable?
+     private let currentRequestDisposable = MetaDisposable()
+     private var onlineTimer: SignalKitTimer?
+     
+@@ -33,11 +34,24 @@ private final class AccountPresenceManagerImpl {
+                 self.updatePresence(value)
+             }
+         })
++        self.hideOnlineDisposable = (GhostMode.settings
++        |> map { settings -> Bool in
++            return settings.hideOnline
++        }
++        |> distinctUntilChanged
++        |> deliverOn(self.queue)).start(next: { [weak self] _ in
++            guard let self, self.wasOnline else {
++                return
++            }
++            self.onlineTimer?.invalidate()
++            self.updatePresence(true)
++        })
+     }
+     
+     deinit {
+         assert(self.queue.isCurrent())
+         self.shouldKeepOnlinePresenceDisposable?.dispose()
++        self.hideOnlineDisposable?.dispose()
+         self.currentRequestDisposable.dispose()
+         self.onlineTimer?.invalidate()
+     }
+@@ -53,7 +67,7 @@ private final class AccountPresenceManagerImpl {
              }, queue: self.queue)
              self.onlineTimer = timer
              timer.start()
@@ -494,6 +602,55 @@ index 7256668..fca3119 100644
          } else {
              self.onlineTimer?.invalidate()
              self.onlineTimer = nil
+diff --git a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
+index b05d265..020fc75 100644
+--- a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
++++ b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
+@@ -223,12 +223,23 @@ func managedReadReactionOrPollVoteActions(postbox: Postbox, network: Network, st
+ }
+ 
+ private func synchronizeConsumeMessageContents(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
++    // The same request reports a voice or video message as listened to.
++    var isHidden = false
++    if GhostMode.current.hideRead, let message = transaction.getMessage(id), !message.ghostHasTimer, message.attributes.contains(where: { $0 is ConsumableContentMessageAttribute }) {
++        isHidden = true
++    }
+     if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
+-        return requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
++        let request: Signal<Api.messages.AffectedMessages?, NoError>
++        if isHidden {
++            request = .single(nil)
++        } else {
++            request = requestRetryingTransientErrors(network.request(Api.functions.messages.readMessageContents(id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "messages.readMessageContents" })
+             |> map(Optional.init)
+             |> `catch` { _ -> Signal<Api.messages.AffectedMessages?, NoError> in
+                 return .single(nil)
+             }
++        }
++        return request
+             |> mapToSignal { result -> Signal<Void, NoError> in
+                 if let result = result {
+                     switch result {
+@@ -259,10 +270,17 @@ private func synchronizeConsumeMessageContents(transaction: Transaction, postbox
+             }
+     } else if id.peerId.namespace == Namespaces.Peer.CloudChannel {
+         if let peer = transaction.getPeer(id.peerId), let inputChannel = apiInputChannel(peer) {
+-            return requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
++            let request: Signal<Api.Bool, NoError>
++            if isHidden {
++                request = .single(.boolFalse)
++            } else {
++                request = requestRetryingTransientErrors(network.request(Api.functions.channels.readMessageContents(channel: inputChannel, id: [id.id])), logTag: "ConsumePersonalMessagesActions", describe: { "channels.readMessageContents" })
+                 |> `catch` { _ -> Signal<Api.Bool, NoError> in
+                     return .single(.boolFalse)
+-                } |> mapToSignal { result -> Signal<Void, NoError> in
++                }
++            }
++            return request
++                |> mapToSignal { result -> Signal<Void, NoError> in
+                     return postbox.transaction { transaction -> Void in
+                         acknowledgeMessageCounterRead(transaction: transaction, id: id)
+                         transaction.setPendingMessageAction(type: .consumeUnseenPersonalMessage, id: id, action: nil)
 diff --git a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift b/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
 index e8e0887..5101270 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedLocalInputActivities.swift
@@ -641,6 +798,33 @@ index ab53700..b07526c 100644
  
                      if markedUnread {
                          pushSignal = pushSignal
+diff --git a/submodules/TelegramCore/Sources/SyncCore/SyncCore_StandaloneAccountTransaction.swift b/submodules/TelegramCore/Sources/SyncCore/SyncCore_StandaloneAccountTransaction.swift
+index 9fc2a6c..fcb0163 100644
+--- a/submodules/TelegramCore/Sources/SyncCore/SyncCore_StandaloneAccountTransaction.swift
++++ b/submodules/TelegramCore/Sources/SyncCore/SyncCore_StandaloneAccountTransaction.swift
+@@ -186,6 +186,9 @@ public let telegramPostboxSeedConfiguration: SeedConfiguration = {
+             if let previousEphemeralReplacement, !updated.contains(where: { $0 is EphemeralReplacementMessageAttribute }) {
+                 updated.append(previousEphemeralReplacement)
+             }
++            if let previousGhostHistory = previous.first(where: { $0 is GhostEditHistoryMessageAttribute }), !updated.contains(where: { $0 is GhostEditHistoryMessageAttribute }) {
++                updated.append(previousGhostHistory)
++            }
+         },
+         decodeMessageThreadInfo: { entry in
+             guard let data = entry.get(MessageHistoryThreadData.self) else {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
+index 5180a00..a47e57a 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/MarkMessageContentAsConsumedInteractively.swift
+@@ -26,7 +26,7 @@ func _internal_markMessageContentAsConsumedInteractively(postbox: Postbox, messa
+                                     case let .sequenceBasedLayer(sequenceState):
+                                         layer = sequenceState.layerNegotiationState.activeLayer.secretChatLayer
+                                 }
+-                                if let layer = layer {
++                                if let layer = layer, !GhostMode.current.hideRead || message.ghostHasTimer {
+                                     var globallyUniqueIds: [Int64] = []
+                                     if let globallyUniqueId = message.globallyUniqueId {
+                                         globallyUniqueIds.append(globallyUniqueId)
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
 index 1974dca..22ed84f 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/Stories.swift
@@ -717,6 +901,30 @@ index db6637d..86dfc5e 100644
      items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 2, text: presentationData.strings.Settings_ChatSettings, icon: PresentationResourcesSettings.dataAndStorage, action: {
          interaction.openSettings(.dataAndStorage)
      }))
+diff --git a/submodules/TelegramUI/Components/ShareExtensionContext/Sources/ShareExtensionContext.swift b/submodules/TelegramUI/Components/ShareExtensionContext/Sources/ShareExtensionContext.swift
+index 3475001..18ad236 100644
+--- a/submodules/TelegramUI/Components/ShareExtensionContext/Sources/ShareExtensionContext.swift
++++ b/submodules/TelegramUI/Components/ShareExtensionContext/Sources/ShareExtensionContext.swift
+@@ -229,6 +229,7 @@ public class ShareRootControllerImpl {
+             let rootPath = rootPathForBasePath(self.initializationData.appGroupPath)
+             performAppGroupUpgrades(appGroupPath: self.initializationData.appGroupPath, rootPath: rootPath)
+             
++            GhostMode.setUp(rootPath: rootPath)
+             EngineTempBox.initializeShared(basePath: rootPath, processType: "share", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
+             
+             let logsPath = rootPath + "/logs/share-logs"
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271..2e1bec9 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -724,6 +724,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
+         let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
+         
++        GhostMode.setUp(rootPath: rootPath)
+         TempBox.initializeShared(basePath: rootPath, processType: "app", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
+         
+         let writeAbilityTestFile = TempBox.shared.tempFile(fileName: "test.bin")
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 index 43adb0d..661aa7c 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
