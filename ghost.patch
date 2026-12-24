@@ -603,7 +603,7 @@ index 7256668..34cca0a 100644
              self.onlineTimer?.invalidate()
              self.onlineTimer = nil
 diff --git a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
-index b05d265..020fc75 100644
+index b05d265..fbfaf42 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
 +++ b/submodules/TelegramCore/Sources/State/ManagedConsumePersonalMessagesActions.swift
 @@ -223,12 +223,23 @@ func managedReadReactionOrPollVoteActions(postbox: Postbox, network: Network, st
@@ -612,7 +612,7 @@ index b05d265..020fc75 100644
  private func synchronizeConsumeMessageContents(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, id: MessageId) -> Signal<Void, NoError> {
 +    // The same request reports a voice or video message as listened to.
 +    var isHidden = false
-+    if GhostMode.current.hideRead, let message = transaction.getMessage(id), !message.ghostHasTimer, message.attributes.contains(where: { $0 is ConsumableContentMessageAttribute }) {
++    if GhostMode.current.hideRead, let message = transaction.getMessage(id), !message.hasMediaViewTimer, message.attributes.contains(where: { $0 is ConsumableContentMessageAttribute }) {
 +        isHidden = true
 +    }
      if id.peerId.namespace == Namespaces.Peer.CloudUser || id.peerId.namespace == Namespaces.Peer.CloudGroup {
@@ -671,14 +671,14 @@ index e8e0887..5101270 100644
          if let peer = transaction.getPeer(peerId) {
              if peerId == accountPeerId {
 diff --git a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift b/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
-index 8709b8c..8877428 100644
+index 8709b8c..bf03f89 100644
 --- a/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
 +++ b/submodules/TelegramCore/Sources/State/ManagedSynchronizeConsumeMessageContentsOperations.swift
 @@ -130,6 +130,9 @@ func managedSynchronizeConsumeMessageContentOperations(postbox: Postbox, network
  }
  
  private func synchronizeConsumeMessageContents(transaction: Transaction, network: Network, stateManager: AccountStateManager, peerId: PeerId, operation: SynchronizeConsumeMessageContentsOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
-+    if GhostMode.current.hideRead && !operation.messageIds.contains(where: { transaction.getMessage($0)?.ghostHasTimer ?? false }) {
++    if GhostMode.current.hideRead && !operation.messageIds.contains(where: { transaction.getMessage($0)?.hasMediaViewTimer ?? false }) {
 +        return .complete()
 +    }
      if peerId.namespace == Namespaces.Peer.CloudUser || peerId.namespace == Namespaces.Peer.CloudGroup {
@@ -914,10 +914,52 @@ index 3475001..18ad236 100644
              
              let logsPath = rootPath + "/logs/share-logs"
 diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
-index 6444271..2e1bec9 100644
+index 6444271..527709b 100644
 --- a/submodules/TelegramUI/Sources/AppDelegate.swift
 +++ b/submodules/TelegramUI/Sources/AppDelegate.swift
-@@ -724,6 +724,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+@@ -228,6 +228,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+     )
+ }
+ 
++/// The app's own folder in place of the app group's: signed with a free Apple ID, the app may be given no app group.
++/// The extensions do not see it.
++private func ghostOwnContainerUrl() -> URL? {
++    guard let supportUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
++        return nil
++    }
++    let url = supportUrl.appendingPathComponent("GroupContainer", isDirectory: true)
++    do {
++        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: nil)
++        return url
++    } catch {
++        return nil
++    }
++}
++
+ @objc(AppDelegate) class AppDelegate: UIResponder, UIApplicationDelegate, PKPushRegistryDelegate, UNUserNotificationCenterDelegate, URLSessionDelegate, URLSessionTaskDelegate {
+     @objc var window: UIWindow?
+     var nativeWindow: (UIWindow & WindowHost)?
+@@ -308,7 +323,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let appGroupName = "group.\(baseAppBundleId)"
+ 
+         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+-        configuration.sharedContainerIdentifier = appGroupName
++        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) != nil {
++            configuration.sharedContainerIdentifier = appGroupName
++        }
+         configuration.isDiscretionary = false
+         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+         self.urlSessions.append(session)
+@@ -564,7 +581,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+         })
+-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) ?? ghostOwnContainerUrl()
+         
+         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
+         self.buildConfig = buildConfig
+@@ -724,6 +741,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
          let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
          let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
          

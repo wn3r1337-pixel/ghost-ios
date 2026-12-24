@@ -36,7 +36,7 @@ EOF
 python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 mkdir -p /Users/Shared/bazel-cache /Users/Shared/out
 set +e
-python3 -u build-system/Make/Make.py --bazelUserRoot=/private/var/tmp/_bazel_containerhost --cacheDir=/Users/Shared/bazel-cache build \
+env -u TG_API_HASH python3 -u build-system/Make/Make.py --bazelUserRoot=/private/var/tmp/_bazel_containerhost --cacheDir=/Users/Shared/bazel-cache build \
   --configurationPath=build-system/ghost-configuration.json --codesigningInformationPath=build-system/fake-codesigning \
   --configuration=release_arm64 --buildNumber="$((40000 + ${GITHUB_RUN_NUMBER:-1}))" --outputBuildArtifactsPath=/Users/Shared/out 2>&1 | tee /Users/Shared/build.log
 CODE=${PIPESTATUS[0]}; set -e
