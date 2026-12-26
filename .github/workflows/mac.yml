@@ -1,0 +1,14 @@
+# Короткая проверка: выделяет ли GitHub этому репозиторию обычный Mac. Если да, а xcode-27 не дают, значит, не хватает именно Mac с Xcode 27.
+name: Дают ли Mac
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/mac.yml"]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; ls -d /Applications/Xcode*.app
